@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { editor } from '$lib/stores/editor.svelte';
+    import { editor, type MediaType, type SceneData } from '$lib/stores/editor.svelte';
     import { Film, Image, Plus, X } from '@lucide/svelte';
 
     let { onAddScene, onSwitchScene, onRemoveScene }: {
@@ -36,6 +36,7 @@
 
     function handleDragStart(e: DragEvent, id: string): void
     {
+        hideCard();
         dragId = id;
         if (e.dataTransfer)
         {
@@ -76,9 +77,87 @@
         e.preventDefault();
         onSwitchScene(id);
     }
+
+    // ── Ficha de la pestaña ──────────────────────────────────────────────────
+    //
+    // Al pasar el cursor por una pestaña se ve el nombre completo de la escena,
+    // cuánto pesa su archivo (el que está en el servidor, si se abrió un
+    // escenario publicado) y su medida y duración. Las zonas se dibujan sobre la
+    // medida del archivo: si se cambia por otro de otra medida, quedan corridas.
+
+    type Medida = { w: number; h: number; s?: number } | 'error';
+    /** Medidas ya leídas: cada archivo se lee una sola vez */
+    const medidas = new WeakMap<File, Medida>();
+
+    /** La ficha que se ve: de qué escena y dónde (debajo de su pestaña) */
+    let card = $state<{ id: string; x: number; y: number } | null>(null);
+    /** Medida del archivo de la escena de la ficha (null mientras se lee) */
+    let cardMedida = $state<Medida | null>(null);
+    let cardTimer: ReturnType<typeof setTimeout> | undefined;
+    const CARD_W = 320;
+
+    function readMedida(file: File, type: MediaType): Promise<Medida>
+    {
+        const known = medidas.get(file);
+        if (known) return Promise.resolve(known);
+        return new Promise(resolve => {
+            const url = URL.createObjectURL(file);
+            const done = (m: Medida) => { URL.revokeObjectURL(url); medidas.set(file, m); resolve(m); };
+            if (type === 'video')
+            {
+                const v = document.createElement('video');
+                v.preload = 'metadata';
+                v.muted = true;
+                v.onloadedmetadata = () => done({ w: v.videoWidth, h: v.videoHeight, s: v.duration });
+                v.onerror = () => done('error');
+                v.src = url;
+            }
+            else
+            {
+                const img = new window.Image();
+                img.onload = () => done({ w: img.naturalWidth, h: img.naturalHeight });
+                img.onerror = () => done('error');
+                img.src = url;
+            }
+        });
+    }
+
+    function showCard(el: HTMLElement, scene: SceneData, wait = 150): void
+    {
+        if (dragId) return;
+        clearTimeout(cardTimer);
+        cardTimer = setTimeout(() => {
+            const r = el.getBoundingClientRect();
+            card = {
+                id: scene.id,
+                x: Math.max(8, Math.min(r.left, window.innerWidth - CARD_W - 8)),
+                y: r.bottom + 6,
+            };
+            cardMedida = scene.file ? (medidas.get(scene.file) ?? null) : null;
+            const file = scene.file;
+            if (file && !medidas.has(file))
+                readMedida(file, scene.mediaType).then(m => { if (card?.id === scene.id) cardMedida = m; });
+        }, wait);
+    }
+
+    function hideCard(): void
+    {
+        clearTimeout(cardTimer);
+        card = null;
+    }
+
+    const num1 = (n: number) => n.toLocaleString('es', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+    /** Peso en MB, con la misma cuenta que el explorador de archivos (1 MB = 1024 × 1024 bytes) */
+    function peso(bytes: number): string
+    {
+        return bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${num1(bytes / (1024 * 1024))} MB`;
+    }
 </script>
 
-<div class="flex items-center gap-1 px-2 h-9 bg-surface-950 border-b border-surface-700 overflow-x-auto shrink-0">
+<div
+    class="flex items-center gap-1 px-2 h-9 bg-surface-950 border-b border-surface-700 overflow-x-auto shrink-0"
+    onscroll={hideCard}
+>
     {#each editor.scenes as scene, i (scene.id)}
         {@const isActive = editor.activeSceneId === scene.id}
         <div
@@ -86,6 +165,7 @@
             tabindex="0"
             draggable="true"
             data-scene-tab={scene.id}
+            aria-label={`Escena ${i + 1}: ${scene.mediaName}`}
             class="scene-tab flex items-center gap-1.5 px-3 h-full text-xs whitespace-nowrap transition-colors border-b-2 shrink-0 cursor-pointer select-none
                    {isActive
                        ? 'border-primary-500 text-white bg-surface-800'
@@ -93,11 +173,12 @@
             class:dragging={dragId === scene.id}
             class:drop-before={dropAt?.index === i && !dropAt.after}
             class:drop-after={dropAt?.index === i && dropAt.after}
-            title={i === 0
-                ? 'Escena 1: el escenario empieza aquí. Arrastra las pestañas para cambiar el orden.'
-                : `Escena ${i + 1}. Arrastra las pestañas para cambiar el orden.`}
             onclick={() => onSwitchScene(scene.id)}
             onkeydown={(e) => handleKeydown(e, scene.id)}
+            onmouseenter={(e) => showCard(e.currentTarget, scene)}
+            onmouseleave={hideCard}
+            onfocus={(e) => showCard(e.currentTarget, scene, 0)}
+            onblur={hideCard}
             ondragstart={(e) => handleDragStart(e, scene.id)}
             ondragover={(e) => handleDragOver(e, i)}
             ondrop={handleDrop}
@@ -141,6 +222,35 @@
     />
 </div>
 
+<!-- Ficha de la pestaña: nombre completo, peso, medida y duración -->
+{#if card}
+    {@const index = editor.scenes.findIndex(s => s.id === card?.id)}
+    {@const scene = editor.scenes[index]}
+    {#if scene}
+        <div class="scene-card" role="tooltip" style:left="{card.x}px" style:top="{card.y}px" style:max-width="{CARD_W}px">
+            <div class="scene-card__name">{scene.mediaName}</div>
+            <div class="scene-card__data">
+                <span>{scene.mediaType === 'video' ? 'Video' : 'Imagen'}</span>
+                {#if scene.file}
+                    <span class="scene-card__weight">{peso(scene.file.size)}</span>
+                    {#if cardMedida === null}
+                        <span class="scene-card__muted">leyendo…</span>
+                    {:else if cardMedida !== 'error'}
+                        <span>{cardMedida.w} × {cardMedida.h}</span>
+                        {#if cardMedida.s && Number.isFinite(cardMedida.s)}<span>{num1(cardMedida.s)} s</span>{/if}
+                    {/if}
+                {:else}
+                    <span class="scene-card__missing">falta el archivo</span>
+                {/if}
+            </div>
+            <div class="scene-card__order">
+                {index === 0 ? 'Escena 1: el escenario empieza aquí' : `Escena ${index + 1}`}
+            </div>
+            <div class="scene-card__muted">Arrastra la pestaña para cambiar el orden</div>
+        </div>
+    {/if}
+{/if}
+
 <style>
     /* La pestaña que se arrastra queda tenue; una raya marca dónde va a caer */
     .scene-tab.dragging { opacity: 0.4; }
@@ -163,4 +273,35 @@
         color: #052e16;
         background: #4ade80;
     }
+
+    /* Ficha de la pestaña (fija en la pantalla: la barra se desliza y la cortaría) */
+    .scene-card {
+        position: fixed;
+        z-index: 60;
+        pointer-events: none;
+        padding: 0.55rem 0.7rem;
+        border-radius: 0.5rem;
+        border: 1px solid rgb(255 255 255 / 0.12);
+        background: rgb(15 15 20 / 0.97);
+        box-shadow: 0 8px 24px rgb(0 0 0 / 0.45);
+        font-size: 0.72rem;
+        line-height: 1.35;
+        color: rgb(203 213 225);
+    }
+    .scene-card__name {
+        color: #fff;
+        font-weight: 600;
+        font-size: 0.8rem;
+        overflow-wrap: anywhere;
+    }
+    .scene-card__data {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.2rem 0.55rem;
+        margin-top: 0.3rem;
+    }
+    .scene-card__weight { color: #fff; font-weight: 700; }
+    .scene-card__missing { color: #f87171; font-weight: 600; }
+    .scene-card__order { margin-top: 0.3rem; }
+    .scene-card__muted { color: rgb(148 163 184); }
 </style>
