@@ -128,6 +128,24 @@ class EditorState
         return null;
     }
 
+    /**
+     * Cambia el orden de las escenas: lleva la escena `id` a la posición `to`
+     * (0 = primera). El escenario empieza por la primera escena, en la vista
+     * previa y en SETIC Virt. Los objetivos de cada escena no se tocan.
+     */
+    moveScene(id: string, to: number): void
+    {
+        const from = this.scenes.findIndex(s => s.id === id);
+        if (from < 0) return;
+        if (to > from) to--; // al sacarla de su lugar, las de después se corren una
+        to = Math.max(0, Math.min(to, this.scenes.length - 1));
+        if (to === from) return;
+        const scenes = [...this.scenes];
+        const [scene] = scenes.splice(from, 1);
+        scenes.splice(to, 0, scene);
+        this.scenes = scenes;
+    }
+
     /** Other scenes (not the active one) — for use in NEXT action selector */
     get otherScenes(): SceneData[]
     {

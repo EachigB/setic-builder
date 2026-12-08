@@ -855,7 +855,9 @@
 <div class="flex flex-col h-screen">
 
     <!-- Barra de escenas, con el botón para volver al inicio a la izquierda.
-         z-[45]: por encima del fondo que cierra el panel lateral, así funciona con un solo clic -->
+         z-[45]: por encima del fondo que cierra el panel lateral, así el botón y
+         las pestañas (cambiar de escena o arrastrarlas para ordenar) funcionan
+         con un solo clic aunque el panel esté abierto -->
     {#if editor.scenes.length > 0}
         <div class="flex shrink-0">
             <button
@@ -868,7 +870,7 @@
                 <ArrowLeft size={14} />
                 <span>Volver</span>
             </button>
-            <div class="flex-1 min-w-0">
+            <div class="relative z-[45] flex-1 min-w-0">
                 <SceneBar
                     onAddScene={handleAddScene}
                     onSwitchScene={handleSwitchScene}
@@ -916,14 +918,6 @@
 {:else}
     <!-- Sesión y botón Salir, flotando abajo a la izquierda (como el 27 de octubre) -->
     <UserBadge />
-{/if}
-
-<!-- Aviso: se está editando un escenario ya publicado -->
-{#if editing && editor.scenes.length > 0}
-    <div class="editing-pill" title="Publicar guarda los cambios en este mismo escenario">
-        <span class="editing-pill__dot"></span>
-        Editando <b>{editing.name}</b>
-    </div>
 {/if}
 
 <!-- Abriendo un escenario publicado -->
@@ -1193,29 +1187,6 @@
 {/if}
 
 <style>
-    .editing-pill {
-        position: fixed;
-        top: 0.45rem;
-        left: 50%;
-        transform: translateX(-50%);
-        z-index: 40;
-        display: flex;
-        align-items: center;
-        gap: 0.45rem;
-        max-width: 22rem;
-        padding: 0.35rem 0.8rem;
-        border-radius: 999px;
-        border: 1px solid rgba(250, 204, 21, 0.45);
-        background: rgba(30, 27, 15, 0.92);
-        color: #fde68a;
-        font-size: 0.78rem;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        pointer-events: none;
-    }
-    .editing-pill b { color: #fff; font-weight: 700; overflow: hidden; text-overflow: ellipsis; }
-    .editing-pill__dot { width: 0.5rem; height: 0.5rem; flex: none; border-radius: 50%; background: #facc15; }
     .pub-bar {
         animation: pubSlide 1.2s ease-in-out infinite;
     }
