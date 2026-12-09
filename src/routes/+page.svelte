@@ -14,7 +14,9 @@
     import ScenarioPreview from '$lib/components/ScenarioPreview.svelte';
     import type { HitScenario, HitFile, Entity, EntityPath } from '$lib/models';
     import { clearWorkspace, type WorkspaceData } from '$lib/stores/persistence';
-    import type { SceneData } from '$lib/stores/editor.svelte';
+    import type { MediaType, SceneData } from '$lib/stores/editor.svelte';
+    import { readMediaInfo } from '$lib/mediaInfo';
+    import { scaleSvgPath } from '$lib/scalePath';
     import { saveScenario, uploadMedia } from '$lib/services/apiService';
     import { session, login, canUseBuilder } from '$lib/services/authService';
     import {
@@ -187,6 +189,103 @@
                 editor.activeSceneId = null;
             }
         }
+    }
+
+    /**
+     * Cambia el video (o la imagen) de una escena por otro y conserva la escena:
+     * sus blancos, sus contornos y lo que lleva a ella desde otras escenas.
+     *
+     * Los contornos están en píxeles del archivo sobre el que se dibujaron. Si el
+     * nuevo mide distinto (por ejemplo, el optimizado de 1280 × 720 en lugar del
+     * original de 1920 × 1080), se ajustan a la medida nueva para que sigan sobre
+     * lo mismo. Los tiempos no cambian: el video nuevo debe durar lo mismo.
+     * Al guardar se sube el archivo nuevo y el servidor borra el anterior.
+     */
+    async function handleReplaceScene(id: string, file: File): Promise<void>
+    {
+        const scene = editor.scenes.find(s => s.id === id);
+        if (!scene) return;
+        const type: MediaType = file.type.startsWith('video/') ? 'video' : 'image';
+        if (type !== scene.mediaType)
+        {
+            editor.showToast(scene.mediaType === 'video'
+                ? 'Esta escena es de video: elige un video para cambiarla.'
+                : 'Esta escena es de imagen: elige una imagen para cambiarla.', 'error', 6000);
+            return;
+        }
+        const nuevo = await readMediaInfo(file, type);
+        if (nuevo === 'error')
+        {
+            editor.showToast(`No se pudo leer «${file.name}». La escena quedó como estaba.`, 'error', 6000);
+            return;
+        }
+        const antes = scene.file ? await readMediaInfo(scene.file, scene.mediaType) : 'error';
+
+        // La escena activa tiene sus blancos en el editor: se guardan en la escena antes de cambiarla
+        const wasActive = editor.activeSceneId === id;
+        if (wasActive)
+        {
+            editor.flushToActiveScene();
+            canvasRef.clearAllVisuals();
+        }
+        const cur = editor.scenes.find(s => s.id === id)!;
+
+        const sx = antes === 'error' ? 1 : nuevo.w / antes.w;
+        const sy = antes === 'error' ? 1 : nuevo.h / antes.h;
+        const scale = sx !== 1 || sy !== 1;
+        let unreadable = 0;
+        const entities: Entity[] = !scale ? cur.entities : cur.entities.map(e => ({
+            ...e,
+            paths: e.paths.map(p => {
+                if (!p.path) return p;
+                const r = scaleSvgPath(p.path, sx, sy);
+                if (!r.ok) unreadable++;
+                return { ...p, path: r.path };
+            }),
+        }));
+
+        editor.scenes = editor.scenes.map(s => s.id === id
+            ? { ...cur, file, mediaName: file.name, mediaType: type, entities }
+            : s);
+        // Su archivo ya no es el del servidor: al guardar se sube el nuevo
+        serverScenes.delete(id);
+
+        if (wasActive)
+        {
+            const updated = editor.scenes.find(s => s.id === id)!;
+            editor.mediaName = updated.mediaName;
+            editor.mediaType = updated.mediaType;
+            editor.isPlaying = false;
+            editor.selectedEntityId = null;
+            editor.selectedPathIndex = -1;
+            loadSceneIntoCanvas(file, id, () => restoreSceneVisuals(updated));
+        }
+
+        // Aviso: qué pasó y qué falta
+        const index = editor.scenes.findIndex(s => s.id === id);
+        const count = entities.filter(e => e.paths.some(p => !!p.path)).length;
+        let msg = `Escena ${index + 1}: ahora usa «${file.name}» y conserva sus ${count} blanco${count === 1 ? '' : 's'}.`;
+        let warn = false;
+        if (antes === 'error')
+        {
+            msg += ' No se pudo leer el archivo anterior: revisa que las zonas sigan en su lugar.';
+            warn = true;
+        }
+        else if (scale)
+            msg += ` Las zonas se ajustaron de ${antes.w} × ${antes.h} a ${nuevo.w} × ${nuevo.h}.`;
+        if (unreadable > 0)
+        {
+            msg += ` ${unreadable} contorno${unreadable === 1 ? '' : 's'} no se pudo ajustar: revísalo.`;
+            warn = true;
+        }
+        if (type === 'video' && antes !== 'error' && antes.s && nuevo.s && Math.abs(antes.s - nuevo.s) > 0.3)
+        {
+            const s1 = (n: number) => n.toLocaleString('es', { maximumFractionDigits: 1 });
+            msg += ` Ojo: dura ${s1(nuevo.s)} s y el anterior ${s1(antes.s)} s; los blancos aparecen por tiempo, revisa que coincidan.`;
+            warn = true;
+        }
+        msg += ' Para que quede en el servidor: Publicar en servidor → Guardar cambios.';
+        editor.showToast(msg, warn ? 'warning' : 'info', 10000);
     }
 
     // ── Seek ──────────────────────────────────────────────────────────────────
@@ -562,6 +661,8 @@
     {
         if (editor.scenes.length === 0) return false;
         if (!editing) return exportFiles().some(f => f.entities.length > 0);
+        // Una escena con su archivo cambiado (o nueva) todavía no está en el servidor
+        if (editor.scenes.some(s => !serverScenes.has(s.id))) return true;
         return JSON.stringify(exportFiles()) !== savedSnapshot;
     }
 
@@ -875,6 +976,7 @@
                     onAddScene={handleAddScene}
                     onSwitchScene={handleSwitchScene}
                     onRemoveScene={handleRemoveScene}
+                    onReplaceScene={handleReplaceScene}
                 />
             </div>
         </div>
@@ -972,6 +1074,7 @@
 {#if editor.toastMessage}
     <div
         class="fixed top-4 left-1/2 -translate-x-1/2 z-[300] px-4 py-2.5 rounded-lg shadow-xl text-sm font-medium
+               max-w-[min(92vw,46rem)] w-max text-center leading-snug
                transition-opacity duration-300 pointer-events-none
                {editor.toastType === 'warning' ? 'bg-amber-600 text-white' :
                 editor.toastType === 'error' ? 'bg-red-600 text-white' :

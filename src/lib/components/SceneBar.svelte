@@ -1,14 +1,40 @@
 <script lang="ts">
-    import { editor, type MediaType, type SceneData } from '$lib/stores/editor.svelte';
-    import { Film, Image, Plus, X } from '@lucide/svelte';
+    import { editor, type SceneData } from '$lib/stores/editor.svelte';
+    import { knownMediaInfo, readMediaInfo, type MediaInfo } from '$lib/mediaInfo';
+    import { ArrowLeftRight, Film, Image, Plus, X } from '@lucide/svelte';
 
-    let { onAddScene, onSwitchScene, onRemoveScene }: {
+    let { onAddScene, onSwitchScene, onRemoveScene, onReplaceScene }: {
         onAddScene: (file: File) => void;
         onSwitchScene: (id: string) => void;
         onRemoveScene: (id: string) => void;
+        /** Cambiar el video (o la imagen) de una escena, conservando sus blancos */
+        onReplaceScene: (id: string, file: File) => void;
     } = $props();
 
     let fileInputEl: HTMLInputElement;
+
+    // ── Cambiar el video de una escena (botón ⇄ de la pestaña activa) ───────
+    let replaceInputEl: HTMLInputElement;
+    let replaceId: string | null = null;
+
+    function askReplace(id: string): void
+    {
+        hideCard();
+        replaceId = id;
+        // Que el selector de archivos ya pida video o imagen, según la escena
+        const scene = editor.scenes.find(s => s.id === id);
+        replaceInputEl.accept = scene?.mediaType === 'image' ? 'image/*' : 'video/*';
+        replaceInputEl.click();
+    }
+
+    function handleReplaceChange(e: Event): void
+    {
+        const input = e.currentTarget as HTMLInputElement;
+        const file = input.files?.[0];
+        if (file && replaceId) onReplaceScene(replaceId, file);
+        input.value = '';
+        replaceId = null;
+    }
 
     function handleFileChange(e: Event): void
     {
@@ -85,42 +111,12 @@
     // escenario publicado) y su medida y duración. Las zonas se dibujan sobre la
     // medida del archivo: si se cambia por otro de otra medida, quedan corridas.
 
-    type Medida = { w: number; h: number; s?: number } | 'error';
-    /** Medidas ya leídas: cada archivo se lee una sola vez */
-    const medidas = new WeakMap<File, Medida>();
-
     /** La ficha que se ve: de qué escena y dónde (debajo de su pestaña) */
     let card = $state<{ id: string; x: number; y: number } | null>(null);
     /** Medida del archivo de la escena de la ficha (null mientras se lee) */
-    let cardMedida = $state<Medida | null>(null);
+    let cardMedida = $state<MediaInfo | null>(null);
     let cardTimer: ReturnType<typeof setTimeout> | undefined;
     const CARD_W = 320;
-
-    function readMedida(file: File, type: MediaType): Promise<Medida>
-    {
-        const known = medidas.get(file);
-        if (known) return Promise.resolve(known);
-        return new Promise(resolve => {
-            const url = URL.createObjectURL(file);
-            const done = (m: Medida) => { URL.revokeObjectURL(url); medidas.set(file, m); resolve(m); };
-            if (type === 'video')
-            {
-                const v = document.createElement('video');
-                v.preload = 'metadata';
-                v.muted = true;
-                v.onloadedmetadata = () => done({ w: v.videoWidth, h: v.videoHeight, s: v.duration });
-                v.onerror = () => done('error');
-                v.src = url;
-            }
-            else
-            {
-                const img = new window.Image();
-                img.onload = () => done({ w: img.naturalWidth, h: img.naturalHeight });
-                img.onerror = () => done('error');
-                img.src = url;
-            }
-        });
-    }
 
     function showCard(el: HTMLElement, scene: SceneData, wait = 150): void
     {
@@ -133,10 +129,10 @@
                 x: Math.max(8, Math.min(r.left, window.innerWidth - CARD_W - 8)),
                 y: r.bottom + 6,
             };
-            cardMedida = scene.file ? (medidas.get(scene.file) ?? null) : null;
             const file = scene.file;
-            if (file && !medidas.has(file))
-                readMedida(file, scene.mediaType).then(m => { if (card?.id === scene.id) cardMedida = m; });
+            cardMedida = file ? knownMediaInfo(file) : null;
+            if (file && !cardMedida)
+                readMediaInfo(file, scene.mediaType).then(m => { if (card?.id === scene.id) cardMedida = m; });
         }, wait);
     }
 
@@ -191,6 +187,17 @@
                 <Image size={11} />
             {/if}
             <span class="max-w-32 truncate">{scene.mediaName}</span>
+            {#if isActive}
+                <!-- svelte-ignore a11y_click_events_have_key_events -->
+                <!-- svelte-ignore a11y_no_static_element_interactions -->
+                <span
+                    class="scene-replace ml-0.5 text-surface-400 hover:text-white transition-colors p-0.5 rounded"
+                    aria-label="Cambiar el video de esta escena (conserva sus blancos)"
+                    onclick={(e) => { e.stopPropagation(); askReplace(scene.id); }}
+                >
+                    <ArrowLeftRight size={11} />
+                </span>
+            {/if}
             <!-- svelte-ignore a11y_click_events_have_key_events -->
             <!-- svelte-ignore a11y_no_static_element_interactions -->
             <span
@@ -220,6 +227,14 @@
         class="hidden"
         onchange={handleFileChange}
     />
+    <input
+        bind:this={replaceInputEl}
+        type="file"
+        accept="video/*"
+        class="hidden"
+        data-replace-input
+        onchange={handleReplaceChange}
+    />
 </div>
 
 <!-- Ficha de la pestaña: nombre completo, peso, medida y duración -->
@@ -247,6 +262,9 @@
                 {index === 0 ? 'Escena 1: el escenario empieza aquí' : `Escena ${index + 1}`}
             </div>
             <div class="scene-card__muted">Arrastra la pestaña para cambiar el orden</div>
+            {#if editor.activeSceneId === scene.id}
+                <div class="scene-card__muted">⇄ cambia el {scene.mediaType === 'video' ? 'video' : 'archivo'} de esta escena y conserva sus blancos</div>
+            {/if}
         </div>
     {/if}
 {/if}
