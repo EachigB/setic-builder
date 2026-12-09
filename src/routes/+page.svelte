@@ -4,7 +4,7 @@
     import VideoTimeline from '$lib/components/VideoTimeline.svelte';
     import CommandBar from '$lib/components/CommandBar.svelte';
     import SceneBar from '$lib/components/SceneBar.svelte';
-    import { editor, ENTITY_COLORS } from '$lib/stores/editor.svelte';
+    import { editor, ENTITY_COLORS, segundos } from '$lib/stores/editor.svelte';
     import { HitAction } from '$lib/values';
     import { generateId } from '$lib/utils';
     import { interpolatePaths, wrapPathData } from '$lib/interpolation';
@@ -345,6 +345,29 @@
         const result = editor.deleteCurrentPath();
         if (result)
             canvasRef.deletePathVisual(result.deletedId);
+    }
+
+    /** «Hasta aquí»: el blanco elegido deja de tener silueta desde este momento del video. */
+    function handleCmdEndHere(): void
+    {
+        const nombre = `«${editor.currentEntity?.name || 'El blanco'}»`;
+        const plan = editor.endEntityHere();
+        if (!plan.ok)
+        {
+            if (plan.why === 'not-yet')
+                editor.showToast(`En este momento ${nombre} todavía no tiene silueta: lleva el video a donde debe terminar.`, 'warning', 6000);
+            else if (plan.why === 'already')
+                editor.showToast(`${nombre} ya no tiene silueta desde ${segundos(plan.endsAtMs ?? 0)}.`, 'info', 6000);
+            return;
+        }
+        for (const id of plan.removeIds) canvasRef.deletePathVisual(id);
+        let msg = `${nombre} tiene silueta hasta ${segundos(plan.atMs)}: desde ahí ya no está y un tiro en ese lugar no cuenta.`;
+        if (plan.removedFilled > 0)
+            msg += plan.removedFilled === 1
+                ? ' Se quitó el path que venía después.'
+                : ` Se quitaron los ${plan.removedFilled} paths que venían después.`;
+        msg += ' Para que quede en el servidor: Publicar en servidor → Guardar cambios.';
+        editor.showToast(msg, 'info', 10000);
     }
 
     // ── Path / Entity actions ────────────────────────────────────────────────
@@ -1000,6 +1023,7 @@
             onNewPath={handleCmdNewPath}
             onDuplicatePath={handleCmdDuplicatePath}
             onDeletePath={handleCmdDeletePath}
+            onEndHere={handleCmdEndHere}
         />
     {/if}
 

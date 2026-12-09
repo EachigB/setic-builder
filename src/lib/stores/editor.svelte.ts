@@ -7,6 +7,21 @@ export type ToolMode = 'none' | 'draw' | 'select' | 'modify' | 'delete';
 export type DrawMode = 'polygon' | 'lasso';
 export type MediaType = 'image' | 'video';
 
+/**
+ * Qué haría «Hasta aquí» en este momento del video con el blanco elegido:
+ * el path que se ve ahora termina aquí y se quitan los que empiezan después.
+ * Si no se puede, `why` dice por qué (para el título del botón y el aviso).
+ */
+export type EndPlan =
+    | { ok: true; atMs: number; removeIds: string[]; removedFilled: number }
+    | { ok: false; why: 'no-video' | 'no-entity' | 'not-yet' | 'already'; endsAtMs?: number };
+
+/** Un momento del video para leer: 3500 → «3,50 s». */
+export function segundos(ms: number): string
+{
+    return `${(ms / 1000).toFixed(2).replace('.', ',')} s`;
+}
+
 export interface SceneData {
     id: string;
     file: File | null;
@@ -538,6 +553,74 @@ class EditorState
 
         this.persist();
         return newPath;
+    }
+
+    /** Fin de un path en ms (0 en los datos quiere decir «hasta que acaba el video»). */
+    private pathEndMs(p: EntityPath): number
+    {
+        return p.frame_time_end_ms > 0 ? p.frame_time_end_ms : this.videoDurationMs;
+    }
+
+    /** Hasta cuándo tiene silueta el blanco elegido (null si no tiene ninguna dibujada). */
+    get currentEntityEndMs(): number | null
+    {
+        const filled = this.currentEntity?.paths.filter(p => !!p.path) ?? [];
+        if (filled.length === 0) return null;
+        return Math.max(...filled.map(p => this.pathEndMs(p)));
+    }
+
+    /** Lo que haría «Hasta aquí» ahora mismo (no cambia nada). */
+    get endHerePlan(): EndPlan
+    {
+        if (this.mediaType !== 'video') return { ok: false, why: 'no-video' };
+        const entity = this.currentEntity;
+        if (!entity) return { ok: false, why: 'no-entity' };
+
+        const t = this.currentTimeMs;
+        const filled = entity.paths.filter(p => !!p.path);
+        // Tiene que haber silueta antes de este momento: si no, se borraría todo
+        if (!filled.some(p => p.frame_time_start_ms < t)) return { ok: false, why: 'not-yet' };
+
+        const removeIds: string[] = [];
+        let removedFilled = 0;
+        let cutFilled = 0;
+        for (const p of entity.paths)
+        {
+            if (p.frame_time_start_ms >= t)
+            {
+                removeIds.push(p.id);
+                if (p.path) removedFilled++;
+            }
+            else if (p.path && this.pathEndMs(p) > t)
+                cutFilled++;
+        }
+        if (cutFilled === 0 && removedFilled === 0)
+            return { ok: false, why: 'already', endsAtMs: Math.max(...filled.map(p => this.pathEndMs(p))) };
+
+        return { ok: true, atMs: t, removeIds, removedFilled };
+    }
+
+    /**
+     * «Hasta aquí»: el blanco elegido deja de tener silueta desde este momento.
+     * El path que se ve ahora termina aquí y se quitan los que empiezan después.
+     */
+    endEntityHere(): EndPlan
+    {
+        const plan = this.endHerePlan;
+        if (!plan.ok) return plan;
+
+        const entityId = this.selectedEntityId!;
+        const t = plan.atMs;
+        const quitar = new Set(plan.removeIds);
+        this.entities = this.entities.map(e => e.id !== entityId ? e : {
+            ...e,
+            paths: e.paths
+                .filter(p => !quitar.has(p.id))
+                .map(p => this.pathEndMs(p) > t ? { ...p, frame_time_end_ms: t } : p),
+        });
+        this.syncPathIndexToTime();
+        this.persist();
+        return plan;
     }
 
     updatePath(pathId: string, updates: Partial<Omit<EntityPath, 'id'>>): void

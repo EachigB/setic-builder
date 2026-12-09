@@ -65,6 +65,17 @@
             : editor.keyframeTimestamps
     );
 
+    /** Si el blanco elegido deja de tener silueta antes del final, dónde (en %) */
+    const zoneEndPct = $derived.by(() => {
+        const end = editor.currentEntityEndMs;
+        const dur = editor.videoDurationMs;
+        if (end === null || dur <= 0 || end >= dur) return null;
+        return (end / dur) * 100;
+    });
+    const zoneColor = $derived(
+        editor.selectedEntityId ? (editor.entityColors[editor.selectedEntityId] || '#ef4444') : '#ef4444'
+    );
+
     /** Format interval ms as ".05", ".10", ".25" */
     function fmtInterval(ms: number): string {
         return (ms / 1000).toFixed(2).replace(/^0/, '');
@@ -235,6 +246,21 @@
             </div>
         </div>
 
+        <!-- Hasta dónde tiene silueta el blanco elegido: raya de su color y, después, la barra rayada -->
+        {#if zoneEndPct !== null}
+            <div
+                class="zone-off absolute top-1/2 -translate-y-1/2 h-1.5 rounded-r-full pointer-events-none z-[5]"
+                style:left="{zoneEndPct}%"
+                style:right="0"
+            ></div>
+            <div
+                class="zone-end absolute top-0.5 bottom-0.5 w-0.5 -translate-x-1/2 rounded pointer-events-none z-[15]"
+                style:left="{zoneEndPct}%"
+                style:background={zoneColor}
+                data-zone-end={editor.currentEntityEndMs}
+            ></div>
+        {/if}
+
         <!-- Keyframe markers (current entity or all) -->
         {#each displayKfs as kfMs (kfMs)}
             {@const leftPct = editor.videoDurationMs > 0
@@ -330,3 +356,14 @@
         </div>
     </div>
 {/if}
+
+<style>
+    /* Tramo del video en que el blanco elegido ya no tiene silueta */
+    .zone-off {
+        background: repeating-linear-gradient(
+            135deg,
+            rgba(10, 10, 14, 0.75) 0 3px,
+            rgba(148, 163, 184, 0.35) 3px 6px
+        );
+    }
+</style>

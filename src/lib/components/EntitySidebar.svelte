@@ -1,7 +1,60 @@
 <script lang="ts">
-    import { editor } from '$lib/stores/editor.svelte';
+    import { editor, segundos } from '$lib/stores/editor.svelte';
     import { HitAction } from '$lib/values';
+    import type { EntityPath } from '$lib/models';
     import { Plus, X, Download, Upload, Trash2, CloudUpload } from '@lucide/svelte';
+
+    // ── Inicio y Fin de cada path ────────────────────────────────────────
+    // Casillas de texto (no de número): con las de número, Chrome acepta o no la
+    // coma según el idioma de la computadora, y antes la casilla se reescribía
+    // con cada tecla («2,2» quedaba en 2,002 s). Ahora se lee al terminar de
+    // escribir (Enter o salir de la casilla), con coma o con punto, y las
+    // flechas ↑ ↓ del teclado suben o bajan 0,05 s.
+
+    /** 1500 → «1,50» */
+    const fmtSeg = (ms: number) => (ms / 1000).toFixed(2).replace('.', ',');
+
+    /** «3,5», «3.5», «3» o «3,5 s» → 3500; null si no son segundos */
+    function leerSegundos(texto: string): number | null
+    {
+        const m = texto.trim().replace(/\s*s$/i, '').match(/^(\d+)(?:[.,](\d*))?$/);
+        if (!m) return null;
+        return Math.round(Number(`${m[1]}.${m[2] || '0'}`) * 1000);
+    }
+
+    /** Guarda lo escrito; si no sirve (vacío, fuera del video, fin antes del inicio), vuelve a lo que tenía y lo dice. */
+    function setPathTime(ep: EntityPath, which: 'start' | 'end', el: HTMLInputElement): void
+    {
+        const prev = which === 'start' ? ep.frame_time_start_ms : ep.frame_time_end_ms;
+        const volver = (aviso: string) =>
+        {
+            el.value = fmtSeg(prev);
+            editor.showToast(aviso, 'warning', 5000);
+        };
+        const ms = leerSegundos(el.value);
+        if (ms === null) return volver('Escribe los segundos, por ejemplo 3,5.');
+        if (editor.videoDurationMs > 0 && ms > editor.videoDurationMs)
+            return volver(`El video dura ${segundos(editor.videoDurationMs)}.`);
+        const start = which === 'start' ? ms : ep.frame_time_start_ms;
+        const end = which === 'end' ? ms : ep.frame_time_end_ms;
+        // Fin 0 = hasta que acaba el video (como siempre)
+        if (end !== 0 && end <= start) return volver('El fin tiene que ser después del inicio.');
+        if (ms !== prev)
+            editor.updatePath(ep.id, which === 'start' ? { frame_time_start_ms: ms } : { frame_time_end_ms: ms });
+        el.value = fmtSeg(ms);
+    }
+
+    /** Enter guarda; ↑ y ↓ suben o bajan 0,05 s y guardan. */
+    function teclaTiempo(e: KeyboardEvent & { currentTarget: HTMLInputElement }, ep: EntityPath, which: 'start' | 'end'): void
+    {
+        if (e.key === 'Enter') { e.currentTarget.blur(); return; }
+        if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+        e.preventDefault();
+        const el = e.currentTarget;
+        const actual = leerSegundos(el.value) ?? (which === 'start' ? ep.frame_time_start_ms : ep.frame_time_end_ms);
+        el.value = fmtSeg(Math.max(0, actual + (e.key === 'ArrowUp' ? 50 : -50)));
+        setPathTime(ep, which, el);
+    }
 
     let { onDeletePath, onDeleteEntity, onExport, onImport, onPublish, publishing }: {
         onDeletePath: (id: string) => void;
@@ -249,21 +302,23 @@
                                     ></span>
                                     {#if isVideo}
                                         <input
-                                            type="number"
-                                            step="0.05"
+                                            type="text"
+                                            inputmode="decimal"
                                             class="w-14 px-1 py-0.5 bg-surface-900 border border-surface-600 rounded text-white text-xs font-mono"
-                                            value={(ep.frame_time_start_ms / 1000).toFixed(2)}
-                                            oninput={(e) => editor.updatePath(ep.id, { frame_time_start_ms: Math.round(Number((e.target as HTMLInputElement).value) * 1000) })}
+                                            value={fmtSeg(ep.frame_time_start_ms)}
+                                            onchange={(e) => setPathTime(ep, 'start', e.currentTarget)}
+                                            onkeydown={(e) => teclaTiempo(e, ep, 'start')}
                                             onclick={(e) => e.stopPropagation()}
                                             title="Inicio (seg)"
                                         />
                                         <span class="text-surface-500">&rarr;</span>
                                         <input
-                                            type="number"
-                                            step="0.05"
+                                            type="text"
+                                            inputmode="decimal"
                                             class="w-14 px-1 py-0.5 bg-surface-900 border border-surface-600 rounded text-white text-xs font-mono"
-                                            value={(ep.frame_time_end_ms / 1000).toFixed(2)}
-                                            oninput={(e) => editor.updatePath(ep.id, { frame_time_end_ms: Math.round(Number((e.target as HTMLInputElement).value) * 1000) })}
+                                            value={fmtSeg(ep.frame_time_end_ms)}
+                                            onchange={(e) => setPathTime(ep, 'end', e.currentTarget)}
+                                            onkeydown={(e) => teclaTiempo(e, ep, 'end')}
                                             onclick={(e) => e.stopPropagation()}
                                             title="Fin (seg)"
                                         />

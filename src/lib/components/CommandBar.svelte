@@ -1,11 +1,12 @@
 <script lang="ts">
-    import { editor } from '$lib/stores/editor.svelte';
-    import { Plus, Copy, Minus, Lasso, Pentagon, PanelRightOpen, PanelRightClose, MousePointer2, Move, Trash2 } from '@lucide/svelte';
+    import { editor, segundos } from '$lib/stores/editor.svelte';
+    import { Plus, Copy, Minus, Lasso, Pentagon, PanelRightOpen, PanelRightClose, MousePointer2, Move, Trash2, CircleStop } from '@lucide/svelte';
 
-    let { onNewPath, onDuplicatePath, onDeletePath }: {
+    let { onNewPath, onDuplicatePath, onDeletePath, onEndHere }: {
         onNewPath: () => void;
         onDuplicatePath: () => void;
         onDeletePath: () => void;
+        onEndHere: () => void;
     } = $props();
 
     const isVideo = $derived(editor.mediaType === 'video');
@@ -14,6 +15,43 @@
     const currentPath = $derived(editor.currentPath);
     const hasPath = $derived(!!currentPath && !!currentPath.path);
     const canInterpolate = $derived(editor.hasNextPath);
+
+    // «Hasta aquí»: el blanco elegido deja de tener silueta desde este momento
+    const endPlan = $derived(editor.endHerePlan);
+    const endTitle = $derived.by(() => {
+        const nombre = entity ? `«${entity.name || 'el blanco'}»` : '';
+        if (endPlan.ok)
+            return `${nombre} deja de tener silueta desde ${segundos(endPlan.atMs)} (por ejemplo, cuando sale corriendo)`
+                + (endPlan.removedFilled > 0
+                    ? (endPlan.removedFilled === 1
+                        ? '. Quita el path que viene después.'
+                        : `. Quita los ${endPlan.removedFilled} paths que vienen después.`)
+                    : '');
+        if (endPlan.why === 'no-entity') return 'Hasta aquí: primero elige el blanco (por ejemplo, Enemigo)';
+        if (endPlan.why === 'not-yet') return `En este momento ${nombre} todavía no tiene silueta: lleva el video a donde debe terminar`;
+        if (endPlan.why === 'already') return `${nombre} ya no tiene silueta desde ${segundos(endPlan.endsAtMs ?? 0)}`;
+        return '';
+    });
+    // Si quita paths dibujados, pide un segundo clic (en este mismo momento y blanco)
+    const endKey = $derived(`${editor.selectedEntityId}@${editor.currentTimeMs}`);
+    let confirmKey = $state('');
+    let confirmTimer: ReturnType<typeof setTimeout> | undefined;
+    const confirming = $derived(confirmKey !== '' && confirmKey === endKey && endPlan.ok);
+
+    function clickEndHere(): void
+    {
+        if (!endPlan.ok) return;
+        if (endPlan.removedFilled > 0 && !confirming)
+        {
+            confirmKey = endKey;
+            clearTimeout(confirmTimer);
+            confirmTimer = setTimeout(() => { confirmKey = ''; }, 5000);
+            return;
+        }
+        confirmKey = '';
+        clearTimeout(confirmTimer);
+        onEndHere();
+    }
 </script>
 
 <div class="command-bar select-none bg-surface-900 border-t border-surface-700 px-4 py-2 flex items-center gap-3">
@@ -151,6 +189,27 @@
                 title="Eliminar path actual"
             >
                 <Minus size={12} />
+            </button>
+
+            <!-- Hasta aquí: la silueta del blanco elegido termina en este momento -->
+            <button
+                class="end-here flex items-center gap-1 px-2 py-1 text-xs rounded transition-colors ml-1
+                       {confirming
+                           ? 'bg-red-600 text-white hover:bg-red-500'
+                           : endPlan.ok
+                               ? 'bg-surface-700 hover:bg-red-600/30 text-surface-200 hover:text-red-300'
+                               : 'bg-surface-800 text-surface-600 cursor-not-allowed'}"
+                onclick={clickEndHere}
+                disabled={!endPlan.ok}
+                title={endTitle}
+                aria-label={endTitle}
+            >
+                <CircleStop size={12} />
+                {#if confirming && endPlan.ok}
+                    ¿Quitar {endPlan.removedFilled === 1 ? '1 path' : `${endPlan.removedFilled} paths`} de después? Clic otra vez
+                {:else}
+                    Hasta aquí
+                {/if}
             </button>
         {/if}
     </div>
